@@ -322,7 +322,7 @@ pub fn cluster_tvrs(
                 picked.iter().map(|&a| picked.iter().map(|&b| dist.get(a, b)).collect()).collect();
             let seqs: Vec<Vec<u8>> = picked.iter().map(|&ci| colors[ci].tvrtel.clone()).collect();
             let initial = msa::progressive_alignment(&seqs, &sub_dists, &msa_scoring);
-            let refined = msa::iterative_refinement(initial, &refine_scoring);
+            let refined = msa::iterative_refinement(initial, &refine_scoring, &rules);
             msa::final_tvr_consensus(&refined, &rules)
         })
         .collect();
@@ -429,5 +429,48 @@ mod tests {
         // tg_tvr.denoise_colorvec('CCCCCADDCCCCC', replace_char='C', chars_to_delete=['D'], chars_to_merge=['C'])
         let out = denoise(b"CCCCCADDCCCCC", b'C', 10, b"D", b"C");
         assert_eq!(out, b"CCCCCACCCCCCCC");
+    }
+
+    /// Seven simulated reads (random subtelomere, CCCCAA blocks at 0-200 and 1,190-1,370, 0.3% errors) as run
+    /// lengths of their colors. Which letter wins a tied column decides whether the distal block is kept.
+    #[test]
+    fn a_distal_variant_block_survives_tied_columns() {
+        const READS: [&str; 7] = [
+            "18H 6N 173H 8V 108C 7V 35C 7T 118C 7V 322C 1A 36C 7T 84C 1A 106C 7V 138C 31H",
+            "199H 8V 725C 2A 1C",
+            "198H 8V 144C 6A 42C 7V 306C 7V 108C 7V 49C",
+            "198H 8V 419C 6N 557C 180H 84C",
+            "198H 8V 78C 6L 708C",
+            "187H 12C 8V 162C 6N 42C 7V 474C 3A 3C 7T 30C 7V 246C 175H 120C 1A 1C",
+            "126H 6P 66H 8V 54C 3A 183C 7V 48C 7V 60C 6F 168C 7V 36C 7V 216C 4A 1C",
+        ];
+        let table = KmerTable::parse(include_str!("../resources/kmers.tsv"), crate::cli::ReadType::Hifi).unwrap();
+        let letters = Letters::new(&table);
+        let colors: Vec<ReadColors> = READS
+            .iter()
+            .map(|runs| {
+                let tvrtel: Vec<u8> = runs
+                    .split(' ')
+                    .flat_map(|run| {
+                        let (len, letter) = run.split_at(run.len() - 1);
+                        vec![letter.as_bytes()[0]; len.parse().unwrap()]
+                    })
+                    .collect();
+                ReadColors { subtel_len: 0, tvrtel_len: tvrtel.len(), err_end_len: 0, tvrtel }
+            })
+            .collect();
+        let reads: Vec<RepeatRead> = colors
+            .iter()
+            .map(|c| RepeatRead { hits: Vec::new(), tvrtel_len: c.tvrtel_len, name: String::new(), seq: Vec::new() })
+            .collect();
+        let params = TvrClusterParams {
+            tvr_truncate: 1000,
+            shuffles: 1,
+            tree_cut: 100.0,
+            clustering_only: false,
+            rng_seed: 20260923,
+        };
+        let out = cluster_tvrs(&reads.iter().collect::<Vec<_>>(), &colors.iter().collect::<Vec<_>>(), &letters, params);
+        assert!((1190..=1370).contains(&out.tvr_lens[0]), "boundary at {}, outside the distal block", out.tvr_lens[0]);
     }
 }

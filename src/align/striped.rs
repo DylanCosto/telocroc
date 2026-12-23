@@ -520,8 +520,8 @@ mod neon {
                 return self.h_prev[last_seg].to_array()[last_lane].into() - bias;
             }
             let mut best = best_last_row.max(scoring.left_gap(n)).max(scoring.left_gap(m));
-            for t in 0..segs {
-                for (lane, &v) in self.h_prev[t].to_array().iter().enumerate() {
+            for (t, h) in self.h_prev[..segs].iter().enumerate() {
+                for (lane, &v) in h.to_array().iter().enumerate() {
                     if lane * segs + t < m {
                         best = best.max(v.into() - bias);
                     }
@@ -641,12 +641,11 @@ mod neon {
             // Lazy F: carry vertical gaps across lane boundaries until they stop mattering.
             v_f = v_f.shift_in(V::NEG);
             'lazy: for _ in 0..L {
-                for t in 0..segs {
-                    let h = simd.h_cur[t];
-                    if !v_f.gt(h).any() {
+                for h in &mut simd.h_cur[..segs] {
+                    if !v_f.gt(*h).any() {
                         break 'lazy;
                     }
-                    simd.h_cur[t] = h.max(v_f);
+                    *h = (*h).max(v_f);
                     v_f = v_f.add(v_g);
                 }
                 v_f = v_f.shift_in(V::NEG);

@@ -134,8 +134,10 @@ fn alignment_score(rows: &[Vec<u8>], scoring: &Scoring) -> f64 {
 /// sum-of-profile score improves by less than 1%.
 ///
 /// Python breaks ties between equally frequent column letters in hash order, which
-/// varies between runs; this takes the letter that appears first in the column.
-pub fn iterative_refinement(initial: Vec<Vec<u8>>, scoring: &Scoring) -> Vec<Vec<u8>> {
+/// varies between runs. Here a gap loses every tie, so that a stretch only some reads
+/// reach (a distal block of variant repeats) is kept, and the letters tie as in
+/// [`final_tvr_consensus`]. The result does not depend on the order of the reads in a column.
+pub fn iterative_refinement(initial: Vec<Vec<u8>>, scoring: &Scoring, rules: &ConsensusRules) -> Vec<Vec<u8>> {
     const MAX_ITERATIONS: usize = 10;
     const IMPROVEMENT_THRESHOLD: f64 = 0.01;
     if initial.len() < 3 {
@@ -152,13 +154,11 @@ pub fn iterative_refinement(initial: Vec<Vec<u8>>, scoring: &Scoring) -> Vec<Vec
                 let consensus: Vec<u8> = column_profile(&others)
                     .iter()
                     .map(|col| {
-                        let mut best = col[0];
-                        for &cand in &col[1..] {
-                            if cand.1 > best.1 {
-                                best = cand;
-                            }
-                        }
-                        best.0
+                        let rank = |&(l, freq): &(u8, f64)| (freq, l != GAP, rules.tie_bonus(l), l);
+                        col.iter()
+                            .max_by(|a, b| rank(a).partial_cmp(&rank(b)).expect("frequencies are numbers"))
+                            .expect("a column has at least one letter")
+                            .0
                     })
                     .collect();
                 let ungapped: Vec<u8> = current[i].iter().copied().filter(|&c| c != GAP).collect();
@@ -190,6 +190,12 @@ pub struct ConsensusRules {
     pub untrustworthy: Vec<u8>,
     /// Bonus per letter when breaking ties (`tiebreak_adj`).
     pub tiebreak: Vec<(u8, i32)>,
+}
+
+impl ConsensusRules {
+    fn tie_bonus(&self, letter: u8) -> i32 {
+        self.tiebreak.iter().find(|&&(l, _)| l == letter).map_or(0, |&(_, bonus)| bonus)
+    }
 }
 
 /// `get_final_tvr_consensus`: column-by-column vote over an alignment.
@@ -247,8 +253,7 @@ pub fn final_tvr_consensus(aligned: &[Vec<u8>], rules: &ConsensusRules) -> Vec<u
             [only] => consensus.push(only.0),
             [first, second, ..] if first.1 > second.1 => consensus.push(first.0),
             _ => {
-                let bonus = |l: u8| rules.tiebreak.iter().find(|&&(t, _)| t == l).map_or(0, |&(_, b)| b);
-                let best = counts.iter().map(|&(l, _)| (bonus(l), l)).max().expect("counts is not empty");
+                let best = counts.iter().map(|&(l, _)| (rules.tie_bonus(l), l)).max().expect("counts is not empty");
                 consensus.push(best.1);
             }
         }
